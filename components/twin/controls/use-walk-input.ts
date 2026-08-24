@@ -26,9 +26,16 @@ const TOUCH_SENS = 0.0038
 const PITCH_LIMIT = 1.2
 
 const MOVE_KEYS = [
-  'w', 'a', 's', 'd',
-  'arrowup', 'arrowdown', 'arrowleft', 'arrowright',
-  'shift', ' ',
+  'w',
+  'a',
+  's',
+  'd',
+  'arrowup',
+  'arrowdown',
+  'arrowleft',
+  'arrowright',
+  'shift',
+  ' ',
 ]
 
 export function useWalkInput(
@@ -45,20 +52,36 @@ export function useWalkInput(
     pitch: -0.05,
     interact: 0,
   })
+
   const [locked, setLocked] = useState(false)
   const [touched, setTouched] = useState(false)
   const [moved, setMoved] = useState(false)
 
   const requestLock = useCallback(() => {
     const el = container.current
+
     if (!el) return
-    if (typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches) {
-      void el.requestPointerLock?.()
+
+    if (
+      typeof window !== 'undefined' &&
+      window.matchMedia('(pointer: fine)').matches
+    ) {
+      try {
+        void el.requestPointerLock?.()
+      } catch {
+        // Pointer lock can fail if the browser is not ready.
+      }
     }
   }, [container])
 
   const releaseLock = useCallback(() => {
-    if (document.pointerLockElement) document.exitPointerLock()
+    try {
+      if (document.pointerLockElement) {
+        document.exitPointerLock()
+      }
+    } catch {
+      // Ignore pointer-lock cleanup errors.
+    }
   }, [])
 
   const interact = useCallback(() => {
@@ -77,40 +100,63 @@ export function useWalkInput(
       input.current.strafe = 0
       input.current.sprint = false
       input.current.jump = false
-      if (document.pointerLockElement) document.exitPointerLock()
+
+      try {
+        if (document.pointerLockElement) {
+          document.exitPointerLock()
+        }
+      } catch {
+        // Ignore cleanup errors.
+      }
+
       return
     }
 
     const keys = new Set<string>()
+
     const apply = () => {
       const i = input.current
+
       i.fwd =
         (keys.has('w') || keys.has('arrowup') ? 1 : 0) -
         (keys.has('s') || keys.has('arrowdown') ? 1 : 0)
+
       i.strafe =
         (keys.has('d') || keys.has('arrowright') ? 1 : 0) -
         (keys.has('a') || keys.has('arrowleft') ? 1 : 0)
+
       i.sprint = keys.has('shift')
       i.jump = keys.has(' ')
-      if (i.fwd !== 0 || i.strafe !== 0) setMoved(true)
+
+      if (i.fwd !== 0 || i.strafe !== 0) {
+        setMoved(true)
+      }
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase()
+
       if (k === 'e' && !e.repeat) {
         input.current.interact += 1
         e.preventDefault()
         return
       }
+
       if (!MOVE_KEYS.includes(k)) return
-      if (k.startsWith('arrow') || k === ' ') e.preventDefault()
+
+      if (k.startsWith('arrow') || k === ' ') {
+        e.preventDefault()
+      }
+
       keys.add(k)
       apply()
     }
+
     const onKeyUp = (e: KeyboardEvent) => {
       keys.delete(e.key.toLowerCase())
       apply()
     }
+
     const onBlur = () => {
       keys.clear()
       apply()
@@ -119,6 +165,7 @@ export function useWalkInput(
     window.addEventListener('keydown', onKeyDown, { passive: false })
     window.addEventListener('keyup', onKeyUp)
     window.addEventListener('blur', onBlur)
+
     return () => {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
@@ -129,6 +176,7 @@ export function useWalkInput(
 
   useEffect(() => {
     const el = container.current
+
     if (!active || !el) return
 
     let dragging = false
@@ -137,47 +185,110 @@ export function useWalkInput(
 
     const look = (dx: number, dy: number, sens: number) => {
       const i = input.current
+
       i.yaw -= dx * sens
-      i.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, i.pitch - dy * sens))
+
+      i.pitch = Math.max(
+        -PITCH_LIMIT,
+        Math.min(PITCH_LIMIT, i.pitch - dy * sens),
+      )
     }
 
     const onPointerDown = (e: PointerEvent) => {
-      if (e.pointerType === 'touch') setTouched(true)
+      if (e.pointerType === 'touch') {
+        setTouched(true)
+      }
+
       dragging = true
       lastX = e.clientX
       lastY = e.clientY
-      el.setPointerCapture?.(e.pointerId)
+
+      /*
+       * Chrome can throw InvalidStateError here if the pointer is no longer
+       * capturable. Pointer capture is helpful but not required for looking,
+       * so safely ignore the failure.
+       */
+      try {
+        if (
+          el.isConnected &&
+          typeof el.setPointerCapture === 'function'
+        ) {
+          el.setPointerCapture(e.pointerId)
+        }
+      } catch {
+        // Ignore pointer-capture errors.
+      }
     }
+
     const onPointerMove = (e: PointerEvent) => {
       if (document.pointerLockElement === el) {
         look(e.movementX, e.movementY, LOOK_SENS)
         return
       }
+
       if (!dragging) return
-      look(e.clientX - lastX, e.clientY - lastY, e.pointerType === 'touch' ? TOUCH_SENS : LOOK_SENS)
+
+      look(
+        e.clientX - lastX,
+        e.clientY - lastY,
+        e.pointerType === 'touch' ? TOUCH_SENS : LOOK_SENS,
+      )
+
       lastX = e.clientX
       lastY = e.clientY
     }
+
     const onPointerUp = (e: PointerEvent) => {
       dragging = false
-      el.releasePointerCapture?.(e.pointerId)
+
+      /*
+       * Only release capture if we actually own it.
+       * This prevents another InvalidStateError in Chrome.
+       */
+      try {
+        if (
+          el.isConnected &&
+          typeof el.hasPointerCapture === 'function' &&
+          el.hasPointerCapture(e.pointerId)
+        ) {
+          el.releasePointerCapture?.(e.pointerId)
+        }
+      } catch {
+        // Ignore pointer-capture cleanup errors.
+      }
     }
-    const onLockChange = () => setLocked(document.pointerLockElement === el)
+
+    const onLockChange = () => {
+      setLocked(document.pointerLockElement === el)
+    }
 
     el.addEventListener('pointerdown', onPointerDown)
     el.addEventListener('pointermove', onPointerMove)
     el.addEventListener('pointerup', onPointerUp)
     el.addEventListener('pointercancel', onPointerUp)
+
     document.addEventListener('pointerlockchange', onLockChange)
+
     return () => {
       el.removeEventListener('pointerdown', onPointerDown)
       el.removeEventListener('pointermove', onPointerMove)
       el.removeEventListener('pointerup', onPointerUp)
       el.removeEventListener('pointercancel', onPointerUp)
+
       document.removeEventListener('pointerlockchange', onLockChange)
+
       setLocked(false)
     }
   }, [active, container])
 
-  return { input, locked, touched, moved, requestLock, releaseLock, interact, setYaw }
+  return {
+    input,
+    locked,
+    touched,
+    moved,
+    requestLock,
+    releaseLock,
+    interact,
+    setYaw,
+  }
 }
